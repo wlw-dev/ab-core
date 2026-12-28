@@ -1,4 +1,5 @@
 //! AB Manuscript 的启动目录与输入路由。只产生数据，不执行进程、不采集输入。
+pub mod capability;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +37,7 @@ struct Action {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Binding {
     trigger: Trigger,
     action: String,
@@ -56,6 +58,8 @@ enum Trigger {
 
 #[derive(Debug)]
 pub struct Manuscript {
+    pub source_digest: String,
+    pub definition: Option<Value>,
     pub id: String,
     pub kind: String,
     pub matches: Vec<String>,
@@ -93,16 +97,40 @@ impl Manuscript {
         if text.len() > 65536 {
             return Err("超过 64 KiB".into());
         }
+        use sha2::{Digest, Sha256};
+        let source_digest = format!("{:x}", Sha256::digest(text.as_bytes()));
         let text = text.replace("\r\n", "\n");
         let (yaml, manual) = text
             .strip_prefix("---\n")
             .and_then(|s| s.split_once("\n---\n"))
             .ok_or("文件头不完整")?;
-        let h: Header = serde_yaml_ng::from_str(yaml).map_err(|e| e.to_string())?;
-        if h.version != 1
+        let raw: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml).map_err(|e| e.to_string())?;
+        let mut data = serde_json::to_value(raw).map_err(|e| e.to_string())?;
+        let definition = if data["version"] == 2 {
+            capability::validate(&mut data)?;
+            let original = data.clone();
+            data["kind"] = data
+                .get("interface")
+                .cloned()
+                .unwrap_or_else(|| data["kind"].clone());
+            if data.get("match").is_none() {
+                data["match"] = serde_json::json!([]);
+            }
+            if data["kind"] == "virtual" && data["launch"].is_object() {
+                data["launch"]["argv"] = serde_json::json!([]);
+            }
+            Some(original)
+        } else {
+            None
+        };
+        let h: Header = serde_json::from_value(data).map_err(|e| e.to_string())?;
+        let virtual_app = h.kind == "virtual" && definition.is_some();
+        let passive =
+            definition.is_some() && matches!(h.kind.as_str(), "service" | "device" | "virtual");
+        if !matches!(h.version, 1 | 2)
             || !ident(&h.id)
-            || !matches!(h.kind.as_str(), "tui" | "cli" | "gui")
-            || h.matches.is_empty()
+            || (!passive
+                && (!matches!(h.kind.as_str(), "tui" | "cli" | "gui") || h.matches.is_empty()))
             || !h.matches.iter().all(|s| valid(s))
         {
             return Err("身份或版本无效".into());
@@ -110,7 +138,7 @@ impl Manuscript {
         if let Some(l) = &h.launch
             && (!valid(&l.title)
                 || !l.requires.iter().all(|s| ident(s))
-                || !l.argv.first().is_some_and(|cmd| l.requires.contains(cmd))
+                || (!virtual_app && !l.argv.first().is_some_and(|cmd| l.requires.contains(cmd)))
                 || !l.argv.iter().all(|s| valid(s)))
         {
             return Err("无效启动参数或命令未声明".into());
@@ -118,7 +146,8 @@ impl Manuscript {
         for (name, a) in &h.actions {
             if !ident(name)
                 || !valid(&a.label)
-                || !a.when.values().all(|v| v.is_boolean() || v.is_string())
+                || (definition.is_none()
+                    && !a.when.values().all(|v| v.is_boolean() || v.is_string()))
                 || a.run.get("type").and_then(Value::as_str).is_none()
             {
                 return Err("动作无效".into());
@@ -154,6 +183,8 @@ impl Manuscript {
             }
         }
         Ok(Self {
+            source_digest,
+            definition,
             id: h.id,
             kind: h.kind,
             matches: h.matches,
@@ -179,6 +210,22 @@ impl Manuscript {
             .map(|(k, a)| (k, &a.label))
             .collect();
         let mut visible = serde_json::json!({});
+        if let Some(d) = &self.definition {
+            for (k, t) in d["state"].as_object().unwrap() {
+                if t["agent"] == true && capability::accepts(t, &state[k]) {
+                    visible[k] = state[k].clone();
+                }
+            }
+            let mut parameters = serde_json::json!({});
+            for k in actions.keys() {
+                let spec = &d["actions"][k]["parameters"];
+                if spec.as_object().is_some_and(|o| !o.is_empty()) {
+                    parameters[k] = spec.clone();
+                }
+            }
+            return serde_json::json!({"app":self.id,"summary":d["summary"],"manual":self.manual,
+                "state":visible,"actions":actions,"parameters":parameters});
+        }
         if let Some(mode) = state.get("mode").and_then(Value::as_str) {
             visible["mode"] = mode.into()
         }
@@ -234,9 +281,12 @@ impl Catalog {
                 Err(e) => result.skipped.push((path, e)),
             }
         }
+        let mut invalid = capability::invalid(&entries, &duplicates);
         for (path, app) in entries {
             if duplicates.contains(&app.id) {
                 result.skipped.push((path, "应用 ID 重复".into()))
+            } else if let Some(why) = invalid.remove(&app.id) {
+                result.skipped.push((path, why));
             } else if app.launch.is_none() {
                 result.descriptions.push(app)
             } else {
