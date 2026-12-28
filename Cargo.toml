@@ -3,7 +3,7 @@ name = "ab-core"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Application catalog and input routing for AB Profile"
+description = "Application catalog and input routing for AB Manuscript"
 repository = "https://github.com/wlw-dev/ab-core"
 
 [dependencies]

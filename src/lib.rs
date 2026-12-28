@@ -1,4 +1,4 @@
-//! AB Profile 的启动目录与输入路由。只产生数据，不执行进程、不采集输入。
+//! AB Manuscript 的启动目录与输入路由。只产生数据，不执行进程、不采集输入。
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,7 +55,7 @@ enum Trigger {
 }
 
 #[derive(Debug)]
-pub struct Profile {
+pub struct Manuscript {
     pub id: String,
     pub kind: String,
     pub matches: Vec<String>,
@@ -80,7 +80,7 @@ fn enabled(a: &Action, state: &Value) -> bool {
     a.when.iter().all(|(k, v)| state.get(k) == Some(v))
 }
 
-impl Profile {
+impl Manuscript {
     pub fn read(path: &Path) -> Result<Self, String> {
         let mut text = String::new();
         fs::File::open(path)
@@ -188,7 +188,7 @@ impl Profile {
 
 #[derive(Debug, Default)]
 pub struct Catalog {
-    pub apps: Vec<Profile>,
+    pub apps: Vec<Manuscript>,
     pub skipped: Vec<(PathBuf, String)>,
 }
 
@@ -201,7 +201,7 @@ impl Catalog {
             let entry = entry?;
             let p = entry.path();
             if entry.file_type()?.is_file()
-                && p.extension().is_some_and(|e| e == "profile")
+                && p.extension().is_some_and(|e| e == "abm")
                 && !entry.file_name().to_string_lossy().starts_with('.')
             {
                 files.push(p)
@@ -212,7 +212,7 @@ impl Catalog {
         let mut duplicates = BTreeSet::new();
         let mut entries = Vec::new();
         for path in files {
-            match Profile::read(&path) {
+            match Manuscript::read(&path) {
                 Ok(app) if app.launch.is_some() => {
                     if !seen.insert(app.id.clone()) {
                         duplicates.insert(app.id.clone());
