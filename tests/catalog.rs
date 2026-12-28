@@ -1,4 +1,4 @@
-use ab_core::{Catalog, Manuscript, Route, route};
+use ab_core::{Catalog, Recipe, Route, route};
 use serde_json::json;
 use std::fs;
 
@@ -22,7 +22,7 @@ fn only_global_controls() {
         assert_eq!(route(k, false), Route::Application);
     }
     for k in ["LB", "RB", "LT", "RT", "MENU", "START", "SELECT"] {
-        assert!(Manuscript::parse(&APP.replace("key: B", &format!("key: {k}"))).is_err());
+        assert!(Recipe::parse(&APP.replace("key: B", &format!("key: {k}"))).is_err());
     }
     assert_eq!(route("MENU", true), Route::Launcher);
     assert_eq!(route("RT", true), Route::Dictate);
@@ -31,7 +31,7 @@ fn only_global_controls() {
 
 #[test]
 fn isolated_actions() {
-    let p = Manuscript::parse(APP).unwrap();
+    let p = Recipe::parse(APP).unwrap();
     let state = json!({"mode":"main"});
     assert_eq!(p.resolve("B", &state).unwrap()["key"], "q");
     assert!(p.resolve("B", &json!({})).is_none());
@@ -46,9 +46,9 @@ fn isolated_actions() {
 fn scan_changes() {
     let dir = std::env::temp_dir().join(format!("ab-catalog-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("a.abm"), APP).unwrap();
+    fs::write(dir.join("a.abr"), APP).unwrap();
     fs::write(
-        dir.join("b.abm"),
+        dir.join("b.abr"),
         APP.replace("id: top", "id: vim")
             .replace("match: [top]", "match: [vim, vim.basic]")
             .lines()
@@ -57,10 +57,13 @@ fn scan_changes() {
             .join("\n"),
     )
     .unwrap();
-    fs::write(dir.join("bad.abm"), "broken").unwrap();
+    fs::write(dir.join("bad.abr"), "broken").unwrap();
     fs::write(dir.join("ignored.desktop"), APP).unwrap();
+    let old = dir.join("old.abm");
+    fs::write(&old, APP).unwrap();
+    assert!(Recipe::read(&old).is_err());
     fs::write(dir.join("legacy.profile"), APP).unwrap();
-    fs::write(dir.join(".hidden.abm"), APP).unwrap();
+    fs::write(dir.join(".hidden.abr"), APP).unwrap();
     let first = Catalog::scan(&dir).unwrap();
     assert_eq!(first.apps.len(), 1);
     assert_eq!(first.skipped.len(), 1);
@@ -68,22 +71,22 @@ fn scan_changes() {
     assert_eq!(first.terminal("vim.basic").unwrap().id, "vim");
     assert_eq!(first.terminal("top").unwrap().id, "top");
     assert!(first.terminal("ssh").is_none());
-    fs::write(dir.join("alias.abm"), APP.replace("id: top", "id: other")).unwrap();
+    fs::write(dir.join("alias.abr"), APP.replace("id: top", "id: other")).unwrap();
     assert!(Catalog::scan(&dir).unwrap().terminal("top").is_none());
-    fs::remove_file(dir.join("alias.abm")).unwrap();
-    fs::write(dir.join("same.abm"), APP.replace("id: top", "id: vim")).unwrap();
+    fs::remove_file(dir.join("alias.abr")).unwrap();
+    fs::write(dir.join("same.abr"), APP.replace("id: top", "id: vim")).unwrap();
     assert!(Catalog::scan(&dir).unwrap().terminal("vim").is_none());
-    fs::remove_file(dir.join("same.abm")).unwrap();
-    fs::write(dir.join("dup.abm"), APP).unwrap();
+    fs::remove_file(dir.join("same.abr")).unwrap();
+    fs::write(dir.join("dup.abr"), APP).unwrap();
     assert!(Catalog::scan(&dir).unwrap().apps.is_empty());
-    fs::remove_file(dir.join("a.abm")).unwrap();
+    fs::remove_file(dir.join("a.abr")).unwrap();
     assert_eq!(Catalog::scan(&dir).unwrap().apps.len(), 1);
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn reject_bad_launch() {
-    assert!(Manuscript::parse(&APP.replace("argv: [top]", "argv: [other]")).is_err());
-    assert!(Manuscript::parse(&APP.replace("id: top", "id: ../foo")).is_err());
-    assert!(Manuscript::parse(&" ".repeat(65537)).is_err());
+    assert!(Recipe::parse(&APP.replace("argv: [top]", "argv: [other]")).is_err());
+    assert!(Recipe::parse(&APP.replace("id: top", "id: ../foo")).is_err());
+    assert!(Recipe::parse(&" ".repeat(65537)).is_err());
 }

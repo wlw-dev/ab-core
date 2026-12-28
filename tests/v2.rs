@@ -1,4 +1,4 @@
-use ab_core::{Catalog, Manuscript};
+use ab_core::{Catalog, Recipe};
 use serde_json::{Value, json};
 use std::fs;
 fn cases() -> Value {
@@ -10,7 +10,7 @@ fn shared_imports() {
     let dir = std::env::temp_dir().join(format!("v2-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     for (name, raw) in data["sources"].as_object().unwrap() {
-        fs::write(dir.join(format!("{name}.abm")), raw.as_str().unwrap()).unwrap();
+        fs::write(dir.join(format!("{name}.abr")), raw.as_str().unwrap()).unwrap();
     }
     let c = Catalog::scan(&dir).unwrap();
     assert!(c.skipped.is_empty(), "{:?}", c.skipped);
@@ -27,7 +27,7 @@ fn shared_imports() {
         .unwrap()
         .to_owned()
         + "\nbindings: []\n---\n输出保存在源视频旁。已有文件不会被覆盖。\n";
-    let plain = Manuscript::parse(&plain).unwrap();
+    let plain = Recipe::parse(&plain).unwrap();
     assert_eq!(
         plain.form().unwrap()[0]["fields"].as_array().unwrap().len(),
         2
@@ -52,7 +52,7 @@ fn shared_imports() {
     for edit in data["invalid"].as_array().unwrap() {
         let name = edit[0].as_str().unwrap();
         let old = data["sources"][name].as_str().unwrap();
-        let file = dir.join(format!("{name}.abm"));
+        let file = dir.join(format!("{name}.abr"));
         fs::write(
             &file,
             old.replacen(edit[1].as_str().unwrap(), edit[2].as_str().unwrap(), 1),
@@ -66,7 +66,7 @@ fn shared_imports() {
 
 #[test]
 fn inputs_and_visibility() {
-    let d = Manuscript::parse(cases()["sources"]["audio"].as_str().unwrap()).unwrap();
+    let d = Recipe::parse(cases()["sources"]["audio"].as_str().unwrap()).unwrap();
     let state = json!({"connected":true,"volume":0});
     let ctx = d.context(&state);
     assert_eq!(ctx["state"], json!({"volume":0}));
@@ -94,7 +94,7 @@ fn inputs_and_visibility() {
 #[test]
 fn sequence_results_and_cycles() {
     let data = cases();
-    let ff = Manuscript::parse(data["sources"]["ffmpeg"].as_str().unwrap()).unwrap();
+    let ff = Recipe::parse(data["sources"]["ffmpeg"].as_str().unwrap()).unwrap();
     let raw = data["old"].as_str().unwrap();
     let steps = raw.replacen(
         "  standard:",
@@ -105,7 +105,7 @@ fn sequence_results_and_cycles() {
   standard:"#,
         1,
     );
-    let app = Manuscript::parse(&steps).unwrap();
+    let app = Recipe::parse(&steps).unwrap();
     let mut c = Catalog {
         apps: vec![app],
         descriptions: vec![ff],
@@ -127,7 +127,7 @@ fn sequence_results_and_cycles() {
         let def = format!(
             "---\nversion: 2\nid: {id}\nrevision: 1\nkind: service\nbindings: []\nactions:\n  loop:\n    label: 循环\n    composable: true\n    run:\n      type: sequence\n      steps:\n        - {{target: {target}, revision: 1, action: loop, args: {{}}}}\n---\n"
         );
-        c.descriptions.push(Manuscript::parse(&def).unwrap());
+        c.descriptions.push(Recipe::parse(&def).unwrap());
     }
     for id in ["first", "direct"] {
         assert!(c.template(id, "loop", false).unwrap_err().contains("循环"));

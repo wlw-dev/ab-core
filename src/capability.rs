@@ -1,7 +1,7 @@
 //! v2 导入、引用检查和纯计划。运行时实例与权限只由宿主绑定。
 #[path = "argv.rs"]
 mod argv;
-use super::{Catalog, Manuscript, ident, valid};
+use super::{Catalog, Recipe, ident, valid};
 use serde_json::{Map, Value as V, json};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
@@ -383,7 +383,7 @@ pub fn normalize(specs: &V, args: &V) -> Result<V> {
     Ok(out)
 }
 
-impl Manuscript {
+impl Recipe {
     pub fn action(&self, name: &str) -> Option<&V> {
         self.definition.as_ref()?["actions"].get(name)
     }
@@ -416,7 +416,7 @@ impl Manuscript {
     }
 }
 
-type Index<'a> = BTreeMap<&'a str, &'a Manuscript>;
+type Index<'a> = BTreeMap<&'a str, &'a Recipe>;
 fn expand(
     index: &Index<'_>,
     app: &str,
@@ -494,7 +494,7 @@ impl Catalog {
     }
 }
 pub(super) fn invalid(
-    entries: &[(std::path::PathBuf, Manuscript)],
+    entries: &[(std::path::PathBuf, Recipe)],
     duplicates: &std::collections::BTreeSet<String>,
 ) -> BTreeMap<String, String> {
     let index: Index = entries
@@ -564,7 +564,7 @@ pub fn step_args(node: &V, index: usize, args: &V, state: &V, results: &[V]) -> 
     normalize(&step["spec"]["parameters"], &resolved)
 }
 
-impl Manuscript {
+impl Recipe {
     /// 表单只含展示语义与输入约束，不带执行器、步骤或状态源。
     pub fn form(&self) -> Result<Vec<V>> {
         let d = self.definition.as_ref().ok_or("v1 不提供表单")?;

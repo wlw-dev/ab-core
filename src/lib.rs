@@ -1,4 +1,4 @@
-//! AB Manuscript 的启动目录与输入路由。只产生数据，不执行进程、不采集输入。
+//! AB Recipe 的启动目录与输入路由。只产生数据，不执行进程、不采集输入。
 pub mod capability;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -57,7 +57,7 @@ enum Trigger {
 }
 
 #[derive(Debug)]
-pub struct Manuscript {
+pub struct Recipe {
     pub source_digest: String,
     pub definition: Option<Value>,
     pub id: String,
@@ -84,8 +84,11 @@ fn enabled(a: &Action, state: &Value) -> bool {
     a.when.iter().all(|(k, v)| state.get(k) == Some(v))
 }
 
-impl Manuscript {
+impl Recipe {
     pub fn read(path: &Path) -> Result<Self, String> {
+        if path.extension().is_none_or(|ext| ext != "abr") {
+            return Err("仅支持 .abr 文件".into());
+        }
         let mut text = String::new();
         fs::File::open(path)
             .and_then(|f| f.take(65537).read_to_string(&mut text))
@@ -235,15 +238,15 @@ impl Manuscript {
 
 #[derive(Debug, Default)]
 pub struct Catalog {
-    pub apps: Vec<Manuscript>,
+    pub apps: Vec<Recipe>,
     /// 仅用于匹配前台应用，不改变启动器索引。
-    pub descriptions: Vec<Manuscript>,
+    pub descriptions: Vec<Recipe>,
     pub skipped: Vec<(PathBuf, String)>,
 }
 
 impl Catalog {
     /// 宿主已核实的可执行文件基名。只在唯一匹配时启用，不能退回容器动作。
-    pub fn terminal(&self, executable: &str) -> Option<&Manuscript> {
+    pub fn terminal(&self, executable: &str) -> Option<&Recipe> {
         let mut candidates =
             self.apps.iter().chain(&self.descriptions).filter(|app| {
                 app.kind != "gui" && app.matches.iter().any(|name| name == executable)
@@ -260,7 +263,7 @@ impl Catalog {
             let entry = entry?;
             let p = entry.path();
             if entry.file_type()?.is_file()
-                && p.extension().is_some_and(|e| e == "abm")
+                && p.extension().is_some_and(|e| e == "abr")
                 && !entry.file_name().to_string_lossy().starts_with('.')
             {
                 files.push(p)
@@ -271,7 +274,7 @@ impl Catalog {
         let mut duplicates = BTreeSet::new();
         let mut entries = Vec::new();
         for path in files {
-            match Manuscript::read(&path) {
+            match Recipe::read(&path) {
                 Ok(app) => {
                     if !seen.insert(app.id.clone()) {
                         duplicates.insert(app.id.clone());
