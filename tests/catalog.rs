@@ -49,7 +49,9 @@ fn scan_changes() {
     fs::write(dir.join("a.abm"), APP).unwrap();
     fs::write(
         dir.join("b.abm"),
-        APP.lines()
+        APP.replace("id: top", "id: vim")
+            .replace("match: [top]", "match: [vim, vim.basic]")
+            .lines()
             .filter(|s| !s.starts_with("launch:"))
             .collect::<Vec<_>>()
             .join("\n"),
@@ -62,6 +64,16 @@ fn scan_changes() {
     let first = Catalog::scan(&dir).unwrap();
     assert_eq!(first.apps.len(), 1);
     assert_eq!(first.skipped.len(), 1);
+    assert_eq!(first.descriptions.len(), 1);
+    assert_eq!(first.terminal("vim.basic").unwrap().id, "vim");
+    assert_eq!(first.terminal("top").unwrap().id, "top");
+    assert!(first.terminal("ssh").is_none());
+    fs::write(dir.join("alias.abm"), APP.replace("id: top", "id: other")).unwrap();
+    assert!(Catalog::scan(&dir).unwrap().terminal("top").is_none());
+    fs::remove_file(dir.join("alias.abm")).unwrap();
+    fs::write(dir.join("same.abm"), APP.replace("id: top", "id: vim")).unwrap();
+    assert!(Catalog::scan(&dir).unwrap().terminal("vim").is_none());
+    fs::remove_file(dir.join("same.abm")).unwrap();
     fs::write(dir.join("dup.abm"), APP).unwrap();
     assert!(Catalog::scan(&dir).unwrap().apps.is_empty());
     fs::remove_file(dir.join("a.abm")).unwrap();

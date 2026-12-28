@@ -189,10 +189,22 @@ impl Manuscript {
 #[derive(Debug, Default)]
 pub struct Catalog {
     pub apps: Vec<Manuscript>,
+    /// 仅用于匹配前台应用，不改变启动器索引。
+    pub descriptions: Vec<Manuscript>,
     pub skipped: Vec<(PathBuf, String)>,
 }
 
 impl Catalog {
+    /// 宿主已核实的可执行文件基名。只在唯一匹配时启用，不能退回容器动作。
+    pub fn terminal(&self, executable: &str) -> Option<&Manuscript> {
+        let mut candidates =
+            self.apps.iter().chain(&self.descriptions).filter(|app| {
+                app.kind != "gui" && app.matches.iter().any(|name| name == executable)
+            });
+        let app = candidates.next()?;
+        candidates.next().is_none().then_some(app)
+    }
+
     /// 单层、稳定排序。只读取普通文件。冲突的 ID 全部停用，防止按枚举顺序替换。
     pub fn scan(dir: &Path) -> io::Result<Self> {
         let mut result = Self::default();
@@ -213,19 +225,20 @@ impl Catalog {
         let mut entries = Vec::new();
         for path in files {
             match Manuscript::read(&path) {
-                Ok(app) if app.launch.is_some() => {
+                Ok(app) => {
                     if !seen.insert(app.id.clone()) {
                         duplicates.insert(app.id.clone());
                     }
                     entries.push((path, app));
                 }
-                Ok(_) => {}
                 Err(e) => result.skipped.push((path, e)),
             }
         }
         for (path, app) in entries {
             if duplicates.contains(&app.id) {
                 result.skipped.push((path, "应用 ID 重复".into()))
+            } else if app.launch.is_none() {
+                result.descriptions.push(app)
             } else {
                 result.apps.push(app)
             }
