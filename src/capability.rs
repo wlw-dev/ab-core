@@ -1,7 +1,10 @@
 //! v2 导入、引用检查和纯计划。运行时实例与权限只由宿主绑定。
 #[path = "argv.rs"]
 mod argv;
+#[path = "results.rs"]
+mod results;
 use super::{Catalog, Recipe, ident, valid};
+pub use results::{Evidence, sequence_outputs, verify_result};
 use serde_json::{Map, Value as V, json};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
@@ -76,6 +79,7 @@ fn spec(t: &V, role: &str) -> Result<()> {
     let extra = match role {
         "state" => "provider field agent",
         "param" => "default required",
+        "return" => "from carrier",
         _ => "",
     };
     let attrs = match t["type"].as_str() {
@@ -111,6 +115,11 @@ fn spec(t: &V, role: &str) -> Result<()> {
         Some("string" | "boolean") => "",
         _ => return Err("未知类型".into()),
     };
+    check(
+        t.get("carrier")
+            .is_none_or(|v| v == "file" && t["type"] == "resource"),
+        "载体无效",
+    )?;
     shape(t, &format!("type label {attrs} {extra}"))?;
     check(
         t.get("label").is_none_or(|x| x.as_str().is_some_and(valid)) && flag(t, "agent"),
@@ -153,9 +162,12 @@ fn reference(x: &V, t: &V, p: &V, state: &V, prior: &[V]) -> bool {
         } else if let Some(k) = x["state"].as_str().filter(|_| r.len() == 1) {
             &state[k]
         } else if let (Some(i), Some(k), 2) = (x["step"].as_u64(), x["field"].as_str(), r.len()) {
-            let Some(step) = prior.get(i as usize) else {
+            let Some(step) = usize::try_from(i).ok().and_then(|i| prior.get(i)) else {
                 return false;
             };
+            if step[k]["carrier"] == "file" && t["resource"] == "file" {
+                return true;
+            }
             &step[k]
         } else {
             return false;
@@ -163,6 +175,15 @@ fn reference(x: &V, t: &V, p: &V, state: &V, prior: &[V]) -> bool {
         return compatible(source, t);
     }
     accepts(t, x)
+}
+
+fn locate(pair: &V, names: &BTreeMap<String, usize>) -> Result<(usize, String)> {
+    let items = pair
+        .as_array()
+        .filter(|v| v.len() == 2)
+        .ok_or("步骤引用无效")?;
+    let pos = names.get(id(&items[0])?).ok_or("未知步骤或前向引用")?;
+    Ok((*pos, id(&items[1])?.to_owned()))
 }
 
 pub(super) fn validate(d: &mut V) -> Result<()> {
@@ -175,6 +196,13 @@ pub(super) fn validate(d: &mut V) -> Result<()> {
         revision(&d["revision"]) && d["bindings"].is_array(),
         "缺少修订或绑定",
     )?;
+    check(d.get("launch").is_none_or(V::is_object), "入口必须是对象")?;
+    for binding in d["bindings"].as_array().unwrap() {
+        check(
+            binding["trigger"].get("layer").is_none_or(V::is_string),
+            "输入层无效",
+        )?;
+    }
     if let Some(bridges) = d.get("bridges") {
         let list = bridges.as_array().ok_or("桥接依赖无效")?;
         let mut seen = std::collections::BTreeSet::new();
@@ -266,6 +294,16 @@ pub(super) fn validate(d: &mut V) -> Result<()> {
                 spec(t, role)?;
             }
         }
+        for t in obj(&a["returns"])?.values() {
+            check(
+                t.get("from").is_none() || a["run"]["type"] == "sequence",
+                "叶子不能重定向结果",
+            )?;
+            check(
+                t.get("carrier").is_none() || a["run"]["executor"] == "process.argv@1",
+                "载体须由受管进程声明",
+            )?;
+        }
         let run = &a["run"];
         match run["type"].as_str() {
             Some("call") if run["executor"] == "process.argv@1" => {
@@ -298,8 +336,24 @@ pub(super) fn validate(d: &mut V) -> Result<()> {
                         && a.get("verify").is_none(),
                     "组合步骤或返回声明无效",
                 )?;
-                for step in run["steps"].as_array().unwrap() {
-                    shape(step, "target revision action args")?;
+                let mut names = BTreeMap::new();
+                for (i, step) in a["run"]["steps"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .enumerate()
+                {
+                    shape(step, "id target revision action args")?;
+                    for x in step["args"].as_object_mut().ok_or("缺少参数")?.values_mut() {
+                        if let Some(pair) = x.get("from") {
+                            shape(x, "from")?;
+                            let (pos, field) = locate(pair, &names)?;
+                            *x = json!({"step":pos,"field":field});
+                        }
+                    }
+                    if let Some(key) = step.get("id") {
+                        check(names.insert(id(key)?.to_owned(), i).is_none(), "步骤名重复")?;
+                    }
                     id(&step["target"])?;
                     id(&step["action"])?;
                     check(
@@ -390,29 +444,18 @@ impl Recipe {
     pub fn bound(&self, key: &str) -> Option<&str> {
         self.bindings.get(key).map(String::as_str)
     }
-    pub fn needed(&self, name: &str) -> BTreeMap<String, Vec<String>> {
-        let mut groups = BTreeMap::<String, Vec<String>>::new();
-        if let Some(d) = &self.definition
-            && let Some(a) = self.actions.get(name)
-        {
-            for k in a.when.keys() {
-                let field = &d["state"][k];
-                groups
-                    .entry(field["provider"].as_str().unwrap().into())
-                    .or_default()
-                    .push(field["field"].as_str().unwrap().into());
-            }
-        }
-        groups
-    }
     pub fn prepare(&self, name: &str, args: &V, state: &V, agent: bool) -> Result<V> {
-        let a = self.action(name).ok_or("未知动作")?;
-        check(!agent || a["agent"] == true, "私有动作")?;
-        check(
-            super::enabled(&self.actions[name], state),
-            "状态未知或条件不满足",
-        )?;
-        normalize(&a["parameters"], args)
+        self.action(name).ok_or("未知动作")?;
+        self.prepare_action(
+            name,
+            args,
+            state,
+            if agent {
+                super::Caller::Agent
+            } else {
+                super::Caller::Manual
+            },
+        )
     }
 }
 
@@ -472,9 +515,12 @@ fn expand(
             children.push(child);
         }
     }
-    if let Some(last) = prior.last() {
-        for (k, t) in obj(&a["returns"])? {
-            check(compatible(&last[k], t), "组合返回类型不匹配")?;
+    if !prior.is_empty() {
+        for (k, i, field) in results::return_slots(a)? {
+            check(
+                compatible(&prior[i][&field], &a["returns"][k]),
+                "组合返回类型不匹配",
+            )?;
         }
     }
     path.pop();
@@ -483,15 +529,28 @@ fn expand(
     )
 }
 impl Catalog {
-    pub fn template(&self, app: &str, name: &str, agent: bool) -> Result<V> {
-        let index: Index = self
-            .apps
-            .iter()
-            .chain(&self.descriptions)
-            .map(|m| (m.id.as_str(), m))
-            .collect();
-        expand(&index, app, name, agent, &mut Vec::new(), &mut 32)
+    // 宿主也可以直接构造 Catalog。冲突项全部排除，不能由最后一项覆盖前一项。
+    pub(super) fn unique_index(&self) -> Index<'_> {
+        let mut index = Index::new();
+        let mut conflicts = std::collections::BTreeSet::new();
+        for recipe in self.apps.iter().chain(&self.descriptions) {
+            if index.insert(&recipe.id, recipe).is_some() {
+                conflicts.insert(recipe.id.as_str());
+            }
+        }
+        for id in conflicts {
+            index.remove(id);
+        }
+        index
     }
+
+    pub fn template(&self, app: &str, name: &str, agent: bool) -> Result<V> {
+        template(&self.unique_index(), app, name, agent)
+    }
+}
+
+pub(super) fn template(index: &Index<'_>, app: &str, name: &str, agent: bool) -> Result<V> {
+    expand(index, app, name, agent, &mut Vec::new(), &mut 32)
 }
 pub(super) fn invalid(
     entries: &[(std::path::PathBuf, Recipe)],
@@ -534,10 +593,32 @@ pub(super) fn invalid(
     bad
 }
 
-/// 对已展开计划中的一步求值。results 只能是同一请求按序验证过的输出。
+/// 演练步骤参数。此接口保留原句柄模拟文件视图，实际交付使用 step_args_with。
 pub fn step_args(node: &V, index: usize, args: &V, state: &V, results: &[V]) -> Result<V> {
+    step_args_with(node, index, args, state, results, |_, _, resource| {
+        Ok(json!({"resource":"file","handle":resource["handle"]}))
+    })
+}
+
+/// results 只能是同一请求按序验证过的输出。跨类型文件视图须由宿主核验并重新签发。
+/// 回调收到来源步骤下标、来源结果名和原始资源。其他同类型资源也须由宿主逐步授权。
+pub fn step_args_with(
+    node: &V,
+    index: usize,
+    args: &V,
+    state: &V,
+    results: &[V],
+    mut file_view: impl FnMut(usize, &str, &V) -> Result<V>,
+) -> Result<V> {
     check(results.len() == index, "步骤尚未验证")?;
+    results::check_results(node, results)?;
     let parent = &node["spec"];
+    check(
+        obj(&parent["when"])?
+            .iter()
+            .all(|(k, v)| state.get(k) == Some(v)),
+        "组合条件已变化",
+    )?;
     let params = normalize(&parent["parameters"], args)?;
     let step = node["children"].get(index).ok_or("步骤不存在")?;
     let mut resolved = json!({});
@@ -551,10 +632,14 @@ pub fn step_args(node: &V, index: usize, args: &V, state: &V, results: &[V]) -> 
             let i = usize::try_from(i).map_err(|_| "步骤索引过大")?;
             let r = results.get(i).ok_or("结果尚未验证")?;
             let field = id(&x["field"])?;
-            check(
-                accepts(&node["children"][i]["spec"]["returns"][field], &r[field]),
-                "结果错误",
-            )?;
+            let declared = &node["children"][i]["spec"]["returns"][field];
+            if declared["carrier"] == "file"
+                && declared["resource"] != "file"
+                && step["spec"]["parameters"][k]["resource"] == "file"
+            {
+                resolved[k] = file_view(i, field, &r[field])?;
+                continue;
+            }
             &r[field]
         } else {
             x
@@ -567,10 +652,26 @@ pub fn step_args(node: &V, index: usize, args: &V, state: &V, results: &[V]) -> 
 impl Recipe {
     /// 表单只含展示语义与输入约束，不带执行器、步骤或状态源。
     pub fn form(&self) -> Result<Vec<V>> {
+        self.forms_matching(|_| true)
+    }
+
+    /// 当前可用的手动表单，允许宿主进一步按实例能力和策略收窄。
+    pub fn form_for(&self, state: &V, mut keep: impl FnMut(&str) -> bool) -> Result<Vec<V>> {
+        self.forms_matching(|name| {
+            self.action_for(name, state, super::Caller::Manual)
+                .is_some()
+                && keep(name)
+        })
+    }
+
+    fn forms_matching(&self, mut keep: impl FnMut(&str) -> bool) -> Result<Vec<V>> {
         let d = self.definition.as_ref().ok_or("v1 不提供表单")?;
         let primary = d["ui"]["primary"].as_str();
         let mut forms = Vec::new();
         for (name, a) in obj(&d["actions"])? {
+            if !keep(name) {
+                continue;
+            }
             let params = obj(&a["parameters"])?;
             let mut fields = Vec::new();
             if primary == Some(name)

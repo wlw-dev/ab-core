@@ -2,14 +2,788 @@
   "sources": {
     "audio": "---\nversion: 2\nid: audio\nrevision: 1\nkind: device\nsummary: 当前选择的音频设备\nstate:\n  volume: {provider: audio@1, field: volume, type: integer, min: 0, max: 100, agent: true}\n  connected: {provider: audio@1, field: connected, type: boolean}\nactions:\n  set_volume:\n    label: 设置音量\n    implements: audio.set_volume\n    when: {connected: true}\n    agent: true\n    composable: true\n    parameters:\n      volume: {label: 音量, type: integer, min: 0, max: 100}\n    run: {type: call, executor: audio@1, method: set_volume}\n    verify: {field: volume, equals: {param: volume}, timeout_ms: 500}\nbindings: []\n---\n设置所选设备的音量，单位为百分比。\n",
     "bash": "---\nversion: 2\nrevision: 1\nkind: application\nid: terminal\ninterface: tui\nmatch: [bash]\nlaunch:\n  title: 终端\n  argv: [bash]\n  requires: [bash]\nbridges:\n  - {id: org.ab.readline, version: 1.0.0, protocol: ab.bridge@1, capabilities: [terminal.exec, input.text]}\nactions:\n  dictate: {label: 在光标处插入文字, implements: text.insert, run: {type: call, executor: ab.bridge@1, method: input.text}}\n  input.up:\n    label: 向上\n    when: {}\n    run: {type: call, executor: wayland@1, method: input.key, key: Up}\n  input.down:\n    label: 向下\n    when: {}\n    run: {type: call, executor: wayland@1, method: input.key, key: Down}\n  input.left:\n    label: 向左\n    when: {}\n    run: {type: call, executor: wayland@1, method: input.key, key: Left}\n  input.right:\n    label: 向右\n    when: {}\n    run: {type: call, executor: wayland@1, method: input.key, key: Right}\n  editor:\n    label: 空输入行打开 Vim\n    run: {type: call, executor: ab.bridge@1, method: terminal.exec, program: vim}\n  monitor:\n    label: 空输入行打开 htop\n    run: {type: call, executor: ab.bridge@1, method: terminal.exec, program: htop}\nbindings:\n- {trigger: {kind: press, key: X}, action: editor}\n- {trigger: {kind: press, key: Y}, action: monitor}\n- trigger: {kind: press, key: UP}\n  action: input.up\n- trigger: {kind: press, key: DOWN}\n  action: input.down\n- trigger: {kind: press, key: LEFT}\n  action: input.left\n- trigger: {kind: press, key: RIGHT}\n  action: input.right\n---\n当前是 Bash。不要猜测提示符状态或覆盖已有命令。\n",
+    "browser": "---\nversion: 2\nid: browser\nrevision: 1\nkind: application\ninterface: gui\nmatch: [org.example.Browser]\nsummary: 在选定的浏览器中打开网页\nstate:\n  muted: {provider: example.tabs@1, field: muted, type: boolean}\nactions:\n  open_url:\n    label: 打开网址\n    implements: web.open_url\n    agent: true\n    parameters:\n      url: {type: string, label: 网页地址}\n    run: {type: call, executor: example.web@1, method: open_url}\n  mute:\n    label: 将当前标签页静音\n    when: {muted: false}\n    run: {type: call, executor: example.tabs@1, method: mute}\n    verify: {field: muted, equals: true, timeout_ms: 500}\nui:\n  type: form\n  primary: open_url\n  fields:\n    - {parameter: url, presentation: text}\nbindings:\n  - {trigger: {kind: press, key: A}, action: open_url}\n  - {trigger: {kind: press, key: X}, action: mute}\n---\n只提交用户确认的 HTTP 或 HTTPS 网页地址。提交后仍需检查页面是否加载。\n",
     "compressor": "---\nversion: 2\nid: compressor\nrevision: 2\nkind: application\ninterface: virtual\nlaunch: {title: 视频压缩器, requires: [ffmpeg, ffprobe]}\nsummary: 选择本地视频并另存为 MP4\nactions:\n  compress:\n    label: 开始压缩\n    agent: true\n    parameters:\n      source: {type: resource, resource: video, label: 源视频, required: true}\n      quality:\n        type: enum\n        label: 压缩预设\n        default: standard\n        values:\n          - {id: high, label: 高清}\n          - {id: standard, label: 标准}\n          - {id: compact, label: 省空间}\n    returns:\n      output: {type: resource, resource: video}\n    run:\n      type: sequence\n      steps:\n        - target: ffmpeg\n          revision: 2\n          action: compress\n          args: {source: {param: source}, quality: {param: quality}}\nui:\n  type: form\n  primary: compress\n  fields:\n    - {parameter: source, presentation: media_picker}\n    - {parameter: quality, presentation: segmented}\nbindings: []\n---\n输出保存在源视频旁。已有文件不会被覆盖。\n",
-    "copy": "---\nversion: 2\nid: copy\nrevision: 1\nkind: application\ninterface: virtual\nlaunch: {title: 制作副本, requires: [cp, stat]}\nsummary: 复制非空文件到同一目录\nactions:\n  duplicate:\n    label: 创建副本\n    parameters:\n      original: {type: resource, resource: file, label: 原文件}\n      variant: {type: enum, values: [copy, backup], default: copy}\n    returns:\n      duplicate: {type: resource, resource: file}\n    run:\n      type: call\n      executor: process.argv@1\n      method: run\n      program: cp\n      argv: ['--', {input: original}, {output: duplicate}]\n      output: {from: original, as: duplicate, suffix: {param: variant, map: {copy: '.copy', backup: '.bak'}}}\n    verify:\n      timeout_ms: 1000\n      probe:\n        program: stat\n        argv: [-Lc, '{\"bytes\":%s}', '--', {output: duplicate}]\n        checks: [{path: [bytes], integer_gt: 0}]\nbindings: []\n---\n",
-    "ffmpeg": "---\nversion: 2\nid: ffmpeg\nrevision: 2\nkind: service\nsummary: 视频转码服务\nactions:\n  compress:\n    label: 压缩视频\n    composable: true\n    agent: true\n    parameters:\n      source: {type: resource, resource: video}\n      quality: {type: enum, values: [high, standard, compact]}\n    returns:\n      output: {type: resource, resource: video}\n    run:\n      type: call\n      executor: process.argv@1\n      method: run\n      program: ffmpeg\n      argv:\n        - -nostdin\n        - -v\n        - error\n        - -protocol_whitelist\n        - file\n        - -f\n        - mov\n        - -i\n        - {input: source}\n        - -map\n        - '0:v:0'\n        - -map\n        - '0:a:0?'\n        - -map_metadata\n        - '-1'\n        - -c:v\n        - libx264\n        - -threads\n        - '2'\n        - -preset\n        - veryfast\n        - -crf\n        - {param: quality, map: {high: '20', standard: '25', compact: '31'}}\n        - -c:a\n        - aac\n        - -y\n        - -f\n        - mp4\n        - {output: output}\n      output:\n        from: source\n        as: output\n        suffix: {param: quality, map: {high: '-high.mp4', standard: '-standard.mp4', compact: '-compact.mp4'}}\n    verify:\n      timeout_ms: 3000\n      probe:\n        program: ffprobe\n        argv: [-v, error, -protocol_whitelist, file, -f, mov, -select_streams, 'v:0', -count_packets, -show_entries, 'stream=codec_name,nb_read_packets', -of, json, {output: output}]\n        checks:\n          - {path: [streams, 0, codec_name], equals: h264}\n          - {path: [streams, 0, nb_read_packets], integer_gt: 0}\nbindings: []\n---\n",
+    "copy": "---\nversion: 2\nid: copy\nrevision: 2\nkind: application\ninterface: virtual\nlaunch: {title: 制作副本, requires: [cp, stat]}\nsummary: 复制非空文件到同一目录\nactions:\n  duplicate:\n    label: 创建副本或备份\n    agent: true\n    composable: true\n    parameters:\n      original: {type: resource, resource: file, label: 原文件}\n      variant: {type: enum, label: 副本类型, values: [{id: copy, label: 副本}, {id: backup, label: 备份}], default: copy}\n    returns:\n      duplicate: {type: resource, resource: file}\n    run:\n      type: call\n      executor: process.argv@1\n      method: run\n      program: cp\n      argv: ['--', {input: original}, {output: duplicate}]\n      output: {from: original, as: duplicate, suffix: {param: variant, map: {copy: '.copy', backup: '.bak'}}}\n    verify:\n      timeout_ms: 30000\n      same_bytes: original\n      probe:\n        program: stat\n        argv: [-Lc, '{\"bytes\":%s}', '--', {output: duplicate}]\n        checks: [{path: [bytes], integer_gt: 0}]\nbindings: []\n---\n",
+    "ffmpeg": "---\nversion: 2\nid: ffmpeg\nrevision: 2\nkind: service\nsummary: 视频转码服务\nactions:\n  compress:\n    label: 压缩视频\n    composable: true\n    agent: true\n    parameters:\n      source: {type: resource, resource: video, label: 源视频}\n      quality: {type: enum, label: 画质, values: [{id: high, label: 高清}, {id: standard, label: 标准}, {id: compact, label: 省空间}], default: standard}\n    returns:\n      output: {type: resource, resource: video, carrier: file, label: 压缩文件}\n    run:\n      type: call\n      executor: process.argv@1\n      method: run\n      program: ffmpeg\n      argv:\n        - -nostdin\n        - -v\n        - error\n        - -protocol_whitelist\n        - file\n        - -f\n        - mov\n        - -i\n        - {input: source}\n        - -map\n        - '0:v:0'\n        - -map\n        - '0:a:0?'\n        - -map_metadata\n        - '-1'\n        - -c:v\n        - libx264\n        - -threads\n        - '2'\n        - -preset\n        - veryfast\n        - -crf\n        - {param: quality, map: {high: '20', standard: '25', compact: '31'}}\n        - -c:a\n        - aac\n        - -y\n        - -f\n        - mp4\n        - {output: output}\n      output:\n        from: source\n        as: output\n        suffix: {param: quality, map: {high: '-high.mp4', standard: '-standard.mp4', compact: '-compact.mp4'}}\n    verify:\n      timeout_ms: 3000\n      probe:\n        program: ffprobe\n        argv: [-v, error, -protocol_whitelist, file, -f, mov, -select_streams, 'v:0', -count_packets, -show_entries, 'stream=codec_name,nb_read_packets', -of, json, {output: output}]\n        checks:\n          - {path: [streams, 0, codec_name], equals: h264}\n          - {path: [streams, 0, nb_read_packets], integer_gt: 0}\nbindings: []\n---\n",
     "htop": "---\nversion: 2\nrevision: 1\nkind: application\nid: monitor\ninterface: tui\nmatch: [htop]\nlaunch:\n  title: 系统监视器\n  argv: [htop]\n  requires: [htop]\nactions:\n  input.up:\n    label: 向上\n    when: {}\n    run: {type: call, executor: wayland@1, method: input.key, key: Up}\n  input.down:\n    label: 向下\n    when: {}\n    run: {type: call, executor: wayland@1, method: input.key, key: Down}\n  input.left:\n    label: 向左\n    when: {}\n    run: {type: call, executor: wayland@1, method: input.key, key: Left}\n  input.right:\n    label: 向右\n    when: {}\n    run: {type: call, executor: wayland@1, method: input.key, key: Right}\n  input.b:\n    label: 退出监视器\n    when: {}\n    run: {type: call, executor: wayland@1, method: input.key, key: F10}\nbindings:\n- trigger: {kind: press, key: UP}\n  action: input.up\n- trigger: {kind: press, key: DOWN}\n  action: input.down\n- trigger: {kind: press, key: LEFT}\n  action: input.left\n- trigger: {kind: press, key: RIGHT}\n  action: input.right\n- trigger: {kind: press, key: B}\n  action: input.b\n---\nhtop 进程监视器。退出后重新识别当前应用。\n",
-    "vim": "---\nversion: 2\nid: vim\nkind: application\nrevision: 2\ninterface: tui\nmatch: [vim, vim.basic]\nlaunch: {title: Vim, argv: [vim], requires: [vim]}\nsummary: Vim 编辑器\nbridges:\n  - {id: org.ab.vim, version: 1.0.0, protocol: ab.bridge@1, capabilities: [state.get, input.key, input.text, app.close]}\nstate:\n  modified: {provider: ab.bridge@1, field: modified, type: boolean}\n  mode: {provider: ab.bridge@1, field: mode, type: enum, values: [normal, insert], agent: true}\nactions:\n  dictate: {label: 插入文字, implements: text.insert, when: {mode: insert}, run: {type: call, executor: ab.bridge@1, method: input.text}}\n  insert:\n    label: 进入插入模式\n    when: {mode: normal}\n    agent: true\n    run: {type: call, executor: ab.bridge@1, method: input.key, key: i}\n    verify: {field: mode, equals: insert, timeout_ms: 150}\n  normal:\n    label: 返回普通模式\n    when: {mode: insert}\n    agent: true\n    run: {type: call, executor: ab.bridge@1, method: input.key, key: Escape}\n    verify: {field: mode, equals: normal, timeout_ms: 150}\n  left: {label: 左移, when: {mode: normal}, run: {type: call, executor: ab.bridge@1, method: input.key, key: h}}\n  right: {label: 右移, when: {mode: normal}, run: {type: call, executor: ab.bridge@1, method: input.key, key: l}}\n  up: {label: 上移, when: {mode: normal}, run: {type: call, executor: ab.bridge@1, method: input.key, key: k}}\n  down: {label: 下移, when: {mode: normal}, run: {type: call, executor: ab.bridge@1, method: input.key, key: j}}\n  quit: {label: 关闭未修改的窗口, when: {mode: normal, modified: false}, run: {type: call, executor: ab.bridge@1, method: app.close}}\nbindings:\n  - {trigger: {kind: press, key: LEFT}, action: left}\n  - {trigger: {kind: press, key: DOWN}, action: down}\n  - {trigger: {kind: press, key: UP}, action: up}\n  - {trigger: {kind: press, key: RIGHT}, action: right}\n  - {trigger: {kind: press, key: A}, action: insert}\n  - {trigger: {kind: press, key: B}, action: normal}\n  - {trigger: {kind: press, key: B, layer: fn}, action: quit}\n---\nVim 编辑器。先确认编辑模式，保护未保存的文字。\n",
+    "pipeline": "---\nversion: 2\nrevision: 1\nid: archive\nkind: application\ninterface: virtual\nlaunch: {title: 压缩与备份, requires: [ffmpeg, ffprobe, cp, stat]}\nactions:\n  start:\n    label: 开始处理\n    parameters:\n      source: {type: resource, resource: video, label: 源视频}\n    run:\n      type: sequence\n      steps:\n        - id: encode\n          target: ffmpeg\n          revision: 2\n          action: compress\n          args: {source: {param: source}, quality: standard}\n        - id: backup\n          target: copy\n          revision: 2\n          action: duplicate\n          args: {original: {from: [encode, output]}, variant: backup}\n    returns:\n      compressed: {type: resource, resource: video, from: [encode, output]}\n      backup_file: {type: resource, resource: file, from: [backup, duplicate]}\nbindings: []\n---\n",
+    "vim": "---\nversion: 2\nid: vim\nkind: application\nrevision: 4\ninterface: tui\nmatch: [vim, vim.basic]\nlaunch: {title: Vim, argv: [vim], requires: [vim]}\nsummary: Vim 编辑器\nbridges:\n  - {id: org.ab.vim, version: 1.0.2, protocol: ab.bridge@1, capabilities: [state.get, input.key, input.text, app.close, document.save, document.recent]}\nstate:\n  blank: {provider: ab.bridge@1, field: blank, type: boolean}\n  buffer: {provider: ab.bridge@1, field: buffer, type: integer, min: 0, max: 2147483647}\n  tick: {provider: ab.bridge@1, field: tick, type: integer, min: 0, max: 9007199254740991}\n  modified: {provider: ab.bridge@1, field: modified, type: boolean}\n  mode: {provider: ab.bridge@1, field: mode, type: enum, values: [normal, insert], agent: true}\nactions:\n  dictate: {label: 插入文字, implements: text.insert, when: {mode: insert}, run: {type: call, executor: ab.bridge@1, method: input.text}}\n  insert:\n    label: 进入插入模式\n    when: {mode: normal}\n    agent: true\n    run: {type: call, executor: ab.bridge@1, method: input.key, key: i}\n    verify: {field: mode, equals: insert, timeout_ms: 150}\n  normal:\n    label: 返回普通模式\n    when: {mode: insert}\n    agent: true\n    run: {type: call, executor: ab.bridge@1, method: input.key, key: Escape}\n    verify: {field: mode, equals: normal, timeout_ms: 150}\n  left: {label: 左移, when: {mode: normal}, run: {type: call, executor: ab.bridge@1, method: input.key, key: h}}\n  right: {label: 右移, when: {mode: normal}, run: {type: call, executor: ab.bridge@1, method: input.key, key: l}}\n  up: {label: 上移, when: {mode: normal}, run: {type: call, executor: ab.bridge@1, method: input.key, key: k}}\n  down: {label: 下移, when: {mode: normal}, run: {type: call, executor: ab.bridge@1, method: input.key, key: j}}\n  save: {label: 保存为新文稿, when: {mode: normal, modified: true}, run: {type: call, executor: ab.bridge@1, method: document.save}}\n  recent: {label: 打开最近文稿, when: {mode: normal, blank: true, modified: false}, run: {type: call, executor: ab.bridge@1, method: document.recent}}\n  undo: {label: 撤销上次编辑, when: {mode: normal, modified: true}, run: {type: call, executor: ab.bridge@1, method: input.key, key: u}}\n  append: {label: 从行尾续写, when: {mode: normal}, run: {type: call, executor: ab.bridge@1, method: input.key, key: A}}\n  newline: {label: 换行, when: {mode: insert}, run: {type: call, executor: ab.bridge@1, method: input.key, key: Return}}\n  erase: {label: 删除前一字, when: {mode: insert}, run: {type: call, executor: ab.bridge@1, method: input.key, key: BackSpace}}\n  quit: {label: 关闭未修改的窗口, when: {mode: normal, modified: false}, run: {type: call, executor: ab.bridge@1, method: app.close}}\nbindings:\n  - {trigger: {kind: press, key: LEFT}, action: left}\n  - {trigger: {kind: press, key: DOWN}, action: down}\n  - {trigger: {kind: press, key: UP}, action: up}\n  - {trigger: {kind: press, key: RIGHT}, action: right}\n  - {trigger: {kind: press, key: A}, action: insert}\n  - {trigger: {kind: press, key: B}, action: normal}\n  - {trigger: {kind: press, key: Y}, action: save}\n  - {trigger: {kind: press, key: X}, action: recent}\n  - {trigger: {kind: press, key: X, layer: fn}, action: undo}\n  - {trigger: {kind: press, key: A, layer: fn}, action: append}\n  - {trigger: {kind: press, key: RIGHT, layer: fn}, action: newline}\n  - {trigger: {kind: press, key: LEFT, layer: fn}, action: erase}\n  - {trigger: {kind: press, key: B, layer: fn}, action: quit}\n---\nVim 编辑器。先确认编辑模式，保护未保存的文字。\n",
     "legacy": "---\nversion: 1\nid: top\nkind: tui\nmatch: [top]\nlaunch: {title: 系统监视器, requires: [top], argv: [top]}\nactions:\n  quit: {agent: true, label: 返回终端, when: {mode: main}, run: {type: key, key: q}}\nbindings:\n  - {trigger: {kind: press, key: B}, action: quit}\n---\n进程监视器。退出后由宿主重新识别前台进程，不预设返回的应用。\n"
   },
   "old": "---\nversion: 2\nid: compressor\nrevision: 1\nkind: application\ninterface: virtual\nlaunch: {title: 视频压缩器, requires: [ffmpeg, ffprobe]}\nsummary: 选择本地视频并另存为 MP4\nactions:\n  high:\n    label: 高清\n    parameters:\n      source: {type: resource, resource: video, label: 源视频}\n    run:\n      type: sequence\n      steps:\n        - target: ffmpeg\n          revision: 2\n          action: compress\n          args: {source: {param: source}, quality: high}\n  standard:\n    label: 标准\n    parameters:\n      source: {type: resource, resource: video, label: 源视频}\n    run:\n      type: sequence\n      steps:\n        - target: ffmpeg\n          revision: 2\n          action: compress\n          args: {source: {param: source}, quality: standard}\n  compact:\n    label: 省空间\n    parameters:\n      source: {type: resource, resource: video, label: 源视频}\n    run:\n      type: sequence\n      steps:\n        - target: ffmpeg\n          revision: 2\n          action: compress\n          args: {source: {param: source}, quality: compact}\nbindings: []\n---\n输出保存在源视频旁。已有文件不会被覆盖。\n",
+  "compat": {
+    "browser": {
+      "source": "browser",
+      "revision": 1,
+      "sha256": "59f03e72603df060e94855cef400426075debe059b4813cd1d2a2ef58d3698d5",
+      "action": "open_url",
+      "implements": "web.open_url",
+      "args": {
+        "url": "https://example.org/docs?q=a%20b"
+      },
+      "entries": [
+        {
+          "key": [
+            "desktop",
+            "system",
+            "web"
+          ],
+          "name": "浏览器",
+          "links": [],
+          "native": [
+            "launch"
+          ],
+          "manual": [],
+          "agent": []
+        },
+        {
+          "key": [
+            "mobile",
+            "system",
+            "web"
+          ],
+          "name": "浏览器",
+          "links": [],
+          "native": [
+            "launch",
+            "open_url"
+          ],
+          "manual": [],
+          "agent": []
+        },
+        {
+          "key": [
+            "desktop",
+            "store",
+            "web"
+          ],
+          "name": "浏览器",
+          "links": [
+            "exact"
+          ],
+          "native": [
+            "launch",
+            "open_url"
+          ],
+          "manual": [
+            "open_url"
+          ],
+          "agent": [
+            "open_url"
+          ]
+        },
+        {
+          "key": [
+            "mobile",
+            "store",
+            "web"
+          ],
+          "name": "浏览器",
+          "links": [
+            "exact"
+          ],
+          "native": [
+            "launch",
+            "open_url"
+          ],
+          "manual": [
+            "open_url"
+          ],
+          "agent": [
+            "open_url"
+          ]
+        },
+        {
+          "key": [
+            "remote",
+            "system",
+            "web"
+          ],
+          "name": "浏览器",
+          "links": [
+            "exact"
+          ],
+          "native": [
+            "launch",
+            "open_url"
+          ],
+          "manual": [
+            "open_url"
+          ],
+          "agent": [
+            "open_url"
+          ]
+        },
+        {
+          "key": [
+            "desktop",
+            "other",
+            "web"
+          ],
+          "name": "浏览器",
+          "links": [
+            "exact",
+            "stale"
+          ],
+          "native": [
+            "launch",
+            "open_url"
+          ],
+          "manual": [],
+          "agent": []
+        },
+        {
+          "key": [
+            "desktop",
+            "system",
+            "web2"
+          ],
+          "name": "浏览器",
+          "links": [
+            "stale"
+          ],
+          "native": [
+            "launch"
+          ],
+          "manual": [],
+          "agent": []
+        },
+        {
+          "key": [
+            "desktop",
+            "system",
+            "web3"
+          ],
+          "name": "浏览器",
+          "links": [
+            "exact"
+          ],
+          "native": [
+            "launch"
+          ],
+          "manual": [],
+          "agent": []
+        },
+        {
+          "key": [
+            "desktop",
+            "system",
+            "web4"
+          ],
+          "name": "浏览器",
+          "links": [
+            "exact"
+          ],
+          "native": [
+            "launch",
+            "open_url",
+            "tabs"
+          ],
+          "sample": {
+            "muted": false
+          },
+          "manual": [
+            "mute",
+            "open_url"
+          ],
+          "agent": [
+            "open_url"
+          ]
+        },
+        {
+          "key": [
+            "desktop",
+            "system",
+            "web5"
+          ],
+          "name": "浏览器",
+          "links": [
+            "exact"
+          ],
+          "native": [
+            "launch",
+            "open_url",
+            "tabs"
+          ],
+          "sample": {},
+          "manual": [
+            "open_url"
+          ],
+          "agent": [
+            "open_url"
+          ]
+        }
+      ]
+    },
+    "pipeline": {
+      "sources": [
+        {
+          "source": "pipeline",
+          "id": "archive",
+          "revision": 1,
+          "sha256": "d44d463e1dc1ec466667790e56c98ea6a2d1f62be2eed980747b4f98bbbbd80f"
+        },
+        {
+          "source": "ffmpeg",
+          "id": "ffmpeg",
+          "revision": 2,
+          "sha256": "c592f94506a07aefaa2634d4226cf845619753f077cf301ac12b3ca095ff78d6"
+        },
+        {
+          "source": "copy",
+          "id": "copy",
+          "revision": 2,
+          "sha256": "a22276420a62b20f41eed04c2ca152ecd8d28c79a61026d4658d2749bb3e7dab"
+        }
+      ],
+      "action": "start",
+      "agent": false,
+      "requires": [
+        "ffmpeg",
+        "ffprobe",
+        "cp",
+        "stat"
+      ],
+      "fields": [
+        "source"
+      ],
+      "args": {
+        "source": {
+          "resource": "video",
+          "handle": "input"
+        }
+      },
+      "steps": [
+        {
+          "id": "encode",
+          "target": "ffmpeg",
+          "action": "compress",
+          "args": {
+            "source": {
+              "resource": "video",
+              "handle": "input"
+            },
+            "quality": "standard"
+          },
+          "suffix": "-standard.mp4",
+          "evidence": {
+            "probe": {
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "nb_read_packets": "12"
+                }
+              ]
+            }
+          },
+          "outputs": {
+            "output": {
+              "resource": "video",
+              "handle": "encoded"
+            }
+          }
+        },
+        {
+          "id": "backup",
+          "target": "copy",
+          "action": "duplicate",
+          "args": {
+            "original": {
+              "resource": "file",
+              "handle": "view"
+            },
+            "variant": "backup"
+          },
+          "suffix": ".bak",
+          "evidence": {
+            "probe": {
+              "bytes": 120
+            },
+            "same_bytes": true
+          },
+          "outputs": {
+            "duplicate": {
+              "resource": "file",
+              "handle": "copied"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "compressed": {
+          "resource": "video",
+          "handle": "encoded"
+        },
+        "backup_file": {
+          "resource": "file",
+          "handle": "copied"
+        }
+      },
+      "reject_without": [
+        [
+          "sequence"
+        ],
+        [
+          "call",
+          "process.argv@1",
+          "run"
+        ],
+        [
+          "program",
+          "ffmpeg"
+        ],
+        [
+          "probe",
+          "ffprobe"
+        ],
+        [
+          "program",
+          "cp"
+        ],
+        [
+          "probe",
+          "stat"
+        ],
+        [
+          "same_bytes"
+        ]
+      ],
+      "invalid_evidence": [
+        {
+          "step": 0,
+          "evidence": {
+            "probe": {
+              "streams": [
+                {
+                  "codec_name": "vp9",
+                  "nb_read_packets": "12"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "step": 0,
+          "evidence": {
+            "probe": {
+              "streams": [
+                {
+                  "codec_name": "h264",
+                  "nb_read_packets": "0"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "step": 0,
+          "evidence": {
+            "receipt": true
+          }
+        },
+        {
+          "step": 1,
+          "evidence": {
+            "probe": {
+              "bytes": 0
+            },
+            "same_bytes": true
+          }
+        },
+        {
+          "step": 1,
+          "evidence": {
+            "probe": {
+              "bytes": 120
+            }
+          }
+        },
+        {
+          "step": 1,
+          "evidence": {
+            "probe": {
+              "bytes": 120
+            },
+            "same_bytes": false
+          }
+        }
+      ]
+    },
+    "vim": {
+      "source": "vim",
+      "versions": [
+        {
+          "revision": 4,
+          "bridge": "1.0.2",
+          "sha256": "355c5f8bd6e470f63c8dd698d67ff4a16a85b4de8c009fb464211a6e0015784a"
+        },
+        {
+          "revision": 5,
+          "bridge": "1.0.3",
+          "sha256": "47dc4607df9b0cd7a8f9d8ae4a1b0e93fba3b94620144de8558c8094644a1ee4"
+        }
+      ],
+      "component": {
+        "id": "org.ab.vim",
+        "protocol": "ab.bridge@1",
+        "capabilities": [
+          "state.get",
+          "input.key",
+          "input.text",
+          "app.close",
+          "document.save",
+          "document.recent"
+        ]
+      },
+      "availability": [
+        {
+          "sample": {
+            "mode": "normal",
+            "modified": true,
+            "blank": false,
+            "tick": 8,
+            "buffer": 2
+          },
+          "manual": [
+            "append",
+            "down",
+            "insert",
+            "left",
+            "right",
+            "save",
+            "undo",
+            "up"
+          ],
+          "agent": [
+            "insert"
+          ],
+          "public_state": {
+            "mode": "normal"
+          },
+          "remote_manual": [
+            "insert"
+          ]
+        },
+        {
+          "sample": {
+            "mode": "normal",
+            "modified": false,
+            "blank": true
+          },
+          "manual": [
+            "append",
+            "down",
+            "insert",
+            "left",
+            "quit",
+            "recent",
+            "right",
+            "up"
+          ],
+          "agent": [
+            "insert"
+          ],
+          "public_state": {
+            "mode": "normal"
+          },
+          "remote_manual": [
+            "insert"
+          ]
+        },
+        {
+          "sample": {
+            "mode": "normal",
+            "modified": false,
+            "blank": false
+          },
+          "manual": [
+            "append",
+            "down",
+            "insert",
+            "left",
+            "quit",
+            "right",
+            "up"
+          ],
+          "agent": [
+            "insert"
+          ],
+          "public_state": {
+            "mode": "normal"
+          },
+          "remote_manual": [
+            "insert"
+          ]
+        },
+        {
+          "sample": {
+            "mode": "normal"
+          },
+          "manual": [
+            "append",
+            "down",
+            "insert",
+            "left",
+            "right",
+            "up"
+          ],
+          "agent": [
+            "insert"
+          ],
+          "public_state": {
+            "mode": "normal"
+          },
+          "remote_manual": [
+            "insert"
+          ]
+        },
+        {
+          "sample": {
+            "mode": "normal",
+            "modified": 0,
+            "blank": true
+          },
+          "manual": [
+            "append",
+            "down",
+            "insert",
+            "left",
+            "right",
+            "up"
+          ],
+          "agent": [
+            "insert"
+          ],
+          "public_state": {
+            "mode": "normal"
+          },
+          "remote_manual": [
+            "insert"
+          ]
+        },
+        {
+          "sample": {
+            "mode": "insert",
+            "modified": true
+          },
+          "manual": [
+            "dictate",
+            "erase",
+            "newline",
+            "normal"
+          ],
+          "agent": [
+            "normal"
+          ],
+          "public_state": {
+            "mode": "insert"
+          },
+          "remote_manual": [
+            "normal"
+          ]
+        },
+        {
+          "sample": {
+            "modified": true
+          },
+          "manual": [],
+          "agent": [],
+          "public_state": {},
+          "remote_manual": []
+        },
+        {
+          "sample": {
+            "mode": "visual"
+          },
+          "manual": [],
+          "agent": [],
+          "public_state": {},
+          "remote_manual": []
+        },
+        {
+          "sample": {
+            "mode": 1
+          },
+          "manual": [],
+          "agent": [],
+          "public_state": {},
+          "remote_manual": []
+        }
+      ],
+      "bindings": {
+        "A": "insert",
+        "B": "normal",
+        "Y": "save",
+        "X": "recent",
+        "fn:B": "quit",
+        "fn:X": "undo"
+      },
+      "actions": {
+        "insert": {
+          "when": {
+            "mode": "normal"
+          },
+          "method": "input.key",
+          "verify": {
+            "field": "mode",
+            "equals": "insert",
+            "timeout_ms": 150
+          }
+        },
+        "normal": {
+          "when": {
+            "mode": "insert"
+          },
+          "method": "input.key",
+          "verify": {
+            "field": "mode",
+            "equals": "normal",
+            "timeout_ms": 150
+          }
+        },
+        "save": {
+          "when": {
+            "mode": "normal",
+            "modified": true
+          },
+          "method": "document.save",
+          "verify": null
+        },
+        "recent": {
+          "when": {
+            "mode": "normal",
+            "modified": false,
+            "blank": true
+          },
+          "method": "document.recent",
+          "verify": null
+        },
+        "quit": {
+          "when": {
+            "mode": "normal",
+            "modified": false
+          },
+          "method": "app.close",
+          "verify": null
+        }
+      },
+      "verification": [
+        {
+          "action": "insert",
+          "evidence": {
+            "state": {
+              "mode": "insert"
+            }
+          },
+          "verified": true
+        },
+        {
+          "action": "normal",
+          "evidence": {
+            "state": {
+              "mode": "normal"
+            }
+          },
+          "verified": true
+        },
+        {
+          "action": "insert",
+          "evidence": {
+            "state": {
+              "mode": "normal"
+            }
+          },
+          "verified": false
+        },
+        {
+          "action": "normal",
+          "evidence": {
+            "state": {}
+          },
+          "verified": false
+        },
+        {
+          "action": "insert",
+          "evidence": {
+            "receipt": true
+          },
+          "verified": false
+        },
+        {
+          "action": "save",
+          "evidence": {
+            "state": {
+              "modified": false
+            }
+          },
+          "verified": false
+        },
+        {
+          "action": "quit",
+          "evidence": {
+            "receipt": true
+          },
+          "verified": false
+        }
+      ],
+      "preflight": [
+        {
+          "component": "exact",
+          "live": [
+            "state.get",
+            "input.key"
+          ],
+          "remote_manual": [
+            "insert"
+          ]
+        },
+        {
+          "component": "missing",
+          "live": [],
+          "remote_manual": []
+        },
+        {
+          "component": "other_version",
+          "live": [
+            "state.get",
+            "input.key"
+          ],
+          "remote_manual": []
+        },
+        {
+          "component": "other_protocol",
+          "live": [
+            "state.get",
+            "input.key"
+          ],
+          "remote_manual": []
+        },
+        {
+          "component": "missing_method",
+          "live": [
+            "state.get",
+            "input.key"
+          ],
+          "remote_manual": []
+        },
+        {
+          "component": "exact",
+          "live": [
+            "state.get"
+          ],
+          "remote_manual": []
+        },
+        {
+          "component": "exact",
+          "live": [
+            "input.key"
+          ],
+          "remote_manual": []
+        }
+      ]
+    }
+  },
   "invalid": [
     [
       "audio",
@@ -73,13 +847,13 @@
     ],
     [
       "vim",
-      "key: A",
-      "key: RT"
+      "kind: press, key: A",
+      "kind: press, key: RT"
     ],
     [
       "vim",
-      "key: A",
-      "key: B"
+      "kind: press, key: A",
+      "kind: press, key: B"
     ],
     [
       "vim",
@@ -238,7 +1012,7 @@
     ],
     [
       "vim",
-      "1.0.0",
+      "1.0.2",
       "^1"
     ],
     [
@@ -260,6 +1034,51 @@
       "vim",
       "key: i}",
       "key: \"-i\"}"
+    ],
+    [
+      "pipeline",
+      "id: backup",
+      "id: encode"
+    ],
+    [
+      "pipeline",
+      "from: [encode, output]",
+      "from: [backup, duplicate]"
+    ],
+    [
+      "pipeline",
+      "from: [backup, duplicate]",
+      "from: [encode, output]"
+    ],
+    [
+      "pipeline",
+      "from: [backup, duplicate]",
+      "from: [backup, nonexistent]"
+    ],
+    [
+      "pipeline",
+      "from: [encode, output]",
+      "from: [missing, output]"
+    ],
+    [
+      "pipeline",
+      "from: [encode, output]",
+      "from: [encode]"
+    ],
+    [
+      "ffmpeg",
+      ", carrier: file",
+      ""
+    ],
+    [
+      "copy",
+      "same_bytes: original",
+      "same_bytes: missing"
+    ],
+    [
+      "copy",
+      "composable: true",
+      "composable: false"
     ]
   ]
 }

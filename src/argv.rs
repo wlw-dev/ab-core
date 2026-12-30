@@ -72,7 +72,11 @@ pub(super) fn validate(a: &V) -> Result<()> {
     }
     vector(run, params, input, output, false)?;
     let v = &a["verify"];
-    shape(v, "timeout_ms probe")?;
+    shape(v, "timeout_ms probe same_bytes")?;
+    check(
+        v.get("same_bytes").is_none_or(|slot| slot == input),
+        "比对必须使用原输入槽位",
+    )?;
     check(
         v["timeout_ms"]
             .as_u64()

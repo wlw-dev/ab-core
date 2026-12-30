@@ -25,6 +25,8 @@ fn only_global_controls() {
         assert!(Recipe::parse(&APP.replace("key: B", &format!("key: {k}"))).is_err());
     }
     assert_eq!(route("MENU", true), Route::Launcher);
+    assert_eq!(route("B", true), Route::CloseWindow);
+    assert_eq!(route("X", true), Route::Application);
     assert_eq!(route("RT", true), Route::Dictate);
     assert_eq!(route("RT", false), Route::Agent);
 }
@@ -89,4 +91,56 @@ fn reject_bad_launch() {
     assert!(Recipe::parse(&APP.replace("argv: [top]", "argv: [other]")).is_err());
     assert!(Recipe::parse(&APP.replace("id: top", "id: ../foo")).is_err());
     assert!(Recipe::parse(&" ".repeat(65537)).is_err());
+}
+
+#[test]
+fn reject_yaml_extensions_without_restricting_literals() {
+    for text in [
+        APP.replace("id: top", "id: &alias top"),
+        APP.replace("id: top", "id: &alias top")
+            .replace("[top]", "[*alias]"),
+        APP.replace("id: top", "id: !!str top"),
+        APP.replace("id: top", "id: !custom top"),
+        APP.replace("id: top", "id: ! top"),
+        APP.replace("mode: main", "false: main"),
+        APP.replace("mode: main", "2: main"),
+        APP.replace("key: q", "key: .inf"),
+        APP.replace("mode: main", "mode: main, mode: evil"),
+        APP.replace("match: [top]", "match: [&alias top]"),
+    ] {
+        assert!(Recipe::parse(&text).is_err(), "{text}");
+    }
+    let literal = APP
+        .replace("label: 退出", "label: '保存 &退出 !tag *alias'")
+        .replace("id: top", "id: top # &anchor !tag *alias");
+    assert_eq!(
+        Recipe::parse(&literal)
+            .unwrap()
+            .declared_actions()
+            .next()
+            .unwrap()
+            .label,
+        "保存 &退出 !tag *alias"
+    );
+}
+
+#[test]
+fn radial_and_fn_do_not_fall_back() {
+    let text = APP.replace("action: quit}", "action: quit}\n  - {trigger: {kind: radial, slot: SW}, action: quit}\n  - {trigger: {kind: press, key: A, layer: fn}, action: quit}");
+    let app = Recipe::parse(&text).unwrap();
+    let state = json!({"mode":"main"});
+    for k in ["radial:SW", "fn:A", "B"] {
+        assert_eq!(app.bound(k), Some("quit"));
+        assert!(app.resolve(k, &state).is_some());
+        assert!(app.resolve(k, &json!({})).is_none());
+    }
+    for k in ["radial:W", "A", "fn:B"] {
+        assert!(app.resolve(k, &state).is_none());
+    }
+    assert_eq!(app.manual_bindings(&state).count(), 3);
+    assert_eq!(
+        app.available_actions(&state, ab_core::Caller::Manual)
+            .count(),
+        1
+    );
 }

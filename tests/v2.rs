@@ -16,7 +16,7 @@ fn shared_imports() {
     assert!(c.skipped.is_empty(), "{:?}", c.skipped);
     assert_eq!(
         c.bridge_plan().unwrap()["org.ab.vim"][0]["version"],
-        "1.0.0"
+        "1.0.2"
     );
     let node = c.template("compressor", "compress", true).unwrap();
     let plain = data["sources"]["compressor"]
@@ -49,6 +49,23 @@ fn shared_imports() {
             supplied
         );
     }
+    let seq = c.template("archive", "start", false).unwrap();
+    assert_eq!(
+        seq["spec"]["run"]["steps"][1]["args"]["original"],
+        json!({"step":0,"field":"output"})
+    );
+    assert_eq!(
+        seq["spec"]["returns"]["compressed"]["from"],
+        json!(["encode", "output"])
+    );
+    let project =
+        |results: &[Value]| ab_core::capability::step_args(&seq, 1, &args, &json!({}), results);
+    assert!(project(&[]).is_err());
+    assert!(project(&[json!({"output":{"resource":"file","handle":"r2"}})]).is_err());
+    assert_eq!(
+        project(&[json!({"output":handle})]).unwrap(),
+        json!({"original":{"resource":"file","handle":"r1"},"variant":"backup"})
+    );
     for edit in data["invalid"].as_array().unwrap() {
         let name = edit[0].as_str().unwrap();
         let old = data["sources"][name].as_str().unwrap();

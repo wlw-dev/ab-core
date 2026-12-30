@@ -1,5 +1,8 @@
 //! AB Recipe 的启动目录与输入路由。只产生数据，不执行进程、不采集输入。
 pub mod capability;
+pub mod directory;
+mod discovery;
+pub use discovery::{ActionInfo, Caller, PreparedPlan, Requirement};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +35,8 @@ struct Action {
     label: String,
     when: BTreeMap<String, Value>,
     run: Value,
+    #[serde(skip)]
+    state_args: BTreeSet<String>,
     #[serde(default)]
     agent: bool,
 }
@@ -84,6 +89,32 @@ fn enabled(a: &Action, state: &Value) -> bool {
     a.when.iter().all(|(k, v)| state.get(k) == Some(v))
 }
 
+fn parse_header(yaml: &str) -> Result<Value, String> {
+    // serde_yaml_ng 在构造值前展开锚点、消去标准标签。把这两种指示符换成
+    // 无定义的别名做语法预检，由同一个解析器处理引号、字面量和注释。
+    // 预检不构造值，实际解析和摘要始终使用原文。
+    if yaml.contains(['&', '!']) {
+        let probe = yaml.replace(['&', '!'], "*");
+        serde_yaml_ng::from_str::<serde::de::IgnoredAny>(&probe)
+            .map_err(|_| "不支持 YAML 锚点、别名或标签")?;
+    }
+    fn json_compatible(value: &serde_yaml_ng::Value) -> bool {
+        use serde_yaml_ng::Value as Yaml;
+        match value {
+            Yaml::Mapping(m) => m.iter().all(|(k, v)| k.is_string() && json_compatible(v)),
+            Yaml::Sequence(items) => items.iter().all(json_compatible),
+            Yaml::Tagged(_) => false,
+            Yaml::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+            _ => true,
+        }
+    }
+    let raw: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml).map_err(|e| e.to_string())?;
+    if !json_compatible(&raw) {
+        return Err("文件头仅允许 JSON 兼容值和字符串键".into());
+    }
+    serde_json::to_value(raw).map_err(|e| e.to_string())
+}
+
 impl Recipe {
     pub fn read(path: &Path) -> Result<Self, String> {
         if path.extension().is_none_or(|ext| ext != "abr") {
@@ -107,8 +138,7 @@ impl Recipe {
             .strip_prefix("---\n")
             .and_then(|s| s.split_once("\n---\n"))
             .ok_or("文件头不完整")?;
-        let raw: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml).map_err(|e| e.to_string())?;
-        let mut data = serde_json::to_value(raw).map_err(|e| e.to_string())?;
+        let mut data = parse_header(yaml)?;
         let definition = if data["version"] == 2 {
             capability::validate(&mut data)?;
             let original = data.clone();
@@ -126,7 +156,7 @@ impl Recipe {
         } else {
             None
         };
-        let h: Header = serde_json::from_value(data).map_err(|e| e.to_string())?;
+        let mut h: Header = serde_json::from_value(data).map_err(|e| e.to_string())?;
         let virtual_app = h.kind == "virtual" && definition.is_some();
         let passive =
             definition.is_some() && matches!(h.kind.as_str(), "service" | "device" | "virtual");
@@ -146,7 +176,18 @@ impl Recipe {
         {
             return Err("无效启动参数或命令未声明".into());
         }
-        for (name, a) in &h.actions {
+        for (name, a) in &mut h.actions {
+            if definition.is_some()
+                && let Some(steps) = a.run["steps"].as_array()
+            {
+                for step in steps {
+                    for x in step["args"].as_object().unwrap().values() {
+                        if let Some(k) = x["state"].as_str() {
+                            a.state_args.insert(k.into());
+                        }
+                    }
+                }
+            }
             if !ident(name)
                 || !valid(&a.label)
                 || (definition.is_none()
@@ -200,39 +241,33 @@ impl Recipe {
 
     /// key 是应用层触发器，例如 A、fn:A 或 radial:N。无绑定时不回退。
     pub fn resolve(&self, key: &str, state: &Value) -> Option<&Value> {
-        let a = self.actions.get(self.bindings.get(key)?)?;
-        enabled(a, state).then_some(&a.run)
+        self.resolve_action(self.bound(key)?, state, Caller::Manual)
+    }
+
+    /// 宿主本地按 ID 取得执行声明。不会校验参数、授权或执行，禁止发给菜单或模型。
+    pub fn resolve_action(&self, id: &str, state: &Value, caller: Caller) -> Option<&Value> {
+        let a = self.actions.get(id)?;
+        self.visible(a, state, caller).then_some(&a.run)
+    }
+
+    /// 供宿主按需展示当前可用的手动操作，键表和未公开动作不进入助手上下文。
+    pub fn manual_bindings<'a>(
+        &'a self,
+        state: &'a Value,
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
+        self.bindings.iter().filter_map(move |(binding, name)| {
+            let action = self.actions.get(name)?;
+            self.visible(action, state, Caller::Manual).then_some((
+                binding.as_str(),
+                name.as_str(),
+                action.label.as_str(),
+            ))
+        })
     }
 
     /// 只构造模型可见的部分。输入与执行载荷留在本机。
     pub fn context(&self, state: &Value) -> Value {
-        let actions: BTreeMap<_, _> = self
-            .actions
-            .iter()
-            .filter(|(_, a)| a.agent && enabled(a, state))
-            .map(|(k, a)| (k, &a.label))
-            .collect();
-        let mut visible = serde_json::json!({});
-        if let Some(d) = &self.definition {
-            for (k, t) in d["state"].as_object().unwrap() {
-                if t["agent"] == true && capability::accepts(t, &state[k]) {
-                    visible[k] = state[k].clone();
-                }
-            }
-            let mut parameters = serde_json::json!({});
-            for k in actions.keys() {
-                let spec = &d["actions"][k]["parameters"];
-                if spec.as_object().is_some_and(|o| !o.is_empty()) {
-                    parameters[k] = spec.clone();
-                }
-            }
-            return serde_json::json!({"app":self.id,"summary":d["summary"],"manual":self.manual,
-                "state":visible,"actions":actions,"parameters":parameters});
-        }
-        if let Some(mode) = state.get("mode").and_then(Value::as_str) {
-            visible["mode"] = mode.into()
-        }
-        serde_json::json!({"app":self.id,"manual":self.manual,"state":visible,"actions":actions})
+        self.context_for(state, |_| true)
     }
 }
 
@@ -247,10 +282,10 @@ pub struct Catalog {
 impl Catalog {
     /// 宿主已核实的可执行文件基名。只在唯一匹配时启用，不能退回容器动作。
     pub fn terminal(&self, executable: &str) -> Option<&Recipe> {
-        let mut candidates =
-            self.apps.iter().chain(&self.descriptions).filter(|app| {
-                app.kind != "gui" && app.matches.iter().any(|name| name == executable)
-            });
+        let mut candidates = self.apps.iter().chain(&self.descriptions).filter(|app| {
+            matches!(app.kind.as_str(), "tui" | "cli")
+                && app.matches.iter().any(|name| name == executable)
+        });
         let app = candidates.next()?;
         candidates.next().is_none().then_some(app)
     }
@@ -306,6 +341,7 @@ pub enum Route {
     Left,
     Right,
     Layer,
+    CloseWindow,
     Agent,
     Dictate,
     Application,
@@ -319,6 +355,7 @@ pub fn route(key: &str, layer: bool) -> Route {
         "LB" => Route::Left,
         "RB" => Route::Right,
         "LT" => Route::Layer,
+        "B" if layer => Route::CloseWindow,
         "RT" if layer => Route::Dictate,
         "RT" => Route::Agent,
         "A" | "B" | "X" | "Y" | "UP" | "DOWN" | "LEFT" | "RIGHT" | "L3" | "R3" => {
